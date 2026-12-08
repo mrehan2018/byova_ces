@@ -21,6 +21,12 @@
       application_id: "YOUR_CES_APP_ID"
       language_code: "en-US"
 
+      # Optional: use the global CES endpoint instead of the regional one
+      # (ces.<location>.rep.googleapis.com, the default). Set BOTH lines.
+      # See UPDATE_GLOBAL_ENDPOINT_ROUTING.md.
+      # api_endpoint: "ces.googleapis.com"
+      # bidi_session_routing_header_enabled: true
+
       # Google sign-in - use the SAME method as your Dialogflow CX connector.
       # Workload Identity Federation: put the same credential file path DF CX uses
       # ("type": "external_account"), or DELETE this line if the gateway service

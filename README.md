@@ -9,12 +9,49 @@ This repo adds a **Google CES (CX Agent Studio) voice agent** to a BYOVA gateway
 | **[INSTALL_FOR_YOUR_GATEWAY.md](INSTALL_FOR_YOUR_GATEWAY.md)** | Step-by-step install for your gateway |
 | **[UPDATE_PARAMETERS.md](UPDATE_PARAMETERS.md)** | Update: pass values CVP ↔ CES (Name in; account_name / zipcode back to CVP) |
 | **[UPDATE_DYNAMIC_PARAMETERS.md](UPDATE_DYNAMIC_PARAMETERS.md)** | Update: pass parameters CVP ↔ CES without listing each name in `config.yaml` (`session_variables: "auto"`, `forward_end_session_fields: "*"`). One file changes; script, patch or copy |
+| **[UPDATE_GLOBAL_ENDPOINT_ROUTING.md](UPDATE_GLOBAL_ENDPOINT_ROUTING.md)** | Update: option to connect to the global CES endpoint `ces.googleapis.com` instead of the regional one (`bidi_session_routing_header_enabled`). One file changes; off by default |
 | **[UPDATE_TICKET_NUMBER.md](UPDATE_TICKET_NUMBER.md)** | Update: get `ticket_number` (or any agent value) back to CVP and see it in the gateway log (copy files, one patch, or 3 hand edits) |
 | **[UPDATE_CONTINUED_SPEECH.md](UPDATE_CONTINUED_SPEECH.md)** | **Fix (Nov 2026):** caller hears 30 s of silence after speaking again while CES is replying, VVB waits 15 s when CVP re-enters right after a session ends, and a `KeyError` is logged when the caller hangs up. Why it happened, install (copy, patch or script), checks, undo |
 | [MANUAL_UPDATE_PARAMETERS.md](MANUAL_UPDATE_PARAMETERS.md) | The same update as 3 small hand edits (or one patch), instead of copying files |
 | [docs/CES_Adapter_Install_Guide_Linux_v2.1.docx](docs/CES_Adapter_Install_Guide_Linux_v2.1.docx) | Full guide: CES agent rules, settings, troubleshooting |
 
-## Latest update: automatic parameter passing, with limits (20 November 2026)
+## Latest update: global CES endpoint option (8 December 2026)
+
+The gateway can now connect to CES through the global endpoint `ces.googleapis.com`. Until now it could only use the regional endpoint for your app's location (`ces.<location>.rep.googleapis.com`), which stays the default. Full steps, checks and undo are in **[UPDATE_GLOBAL_ENDPOINT_ROUTING.md](UPDATE_GLOBAL_ENDPOINT_ROUTING.md)**.
+
+| Setting in `config.yaml` | Value for the global endpoint | Effect |
+|---|---|---|
+| `api_endpoint` | `"ces.googleapis.com"` | Sends the call to the global host |
+| `bidi_session_routing_header_enabled` (new) | `true` | Sends the session path as a routing header, which the global host needs to route the streaming call |
+
+Both are needed together. With neither set, nothing changes.
+
+### Code changed
+
+One code file: **`src/connectors/gecx_connector.py`**, 37 lines added and 3 replaced, in 5 places.
+
+| Edit | Where in the file | What it does |
+|---|---|---|
+| 1 | `GECXConnector.__init__` | Reads `bidi_session_routing_header_enabled` (default `false`) |
+| 2 | `GECXStreamingSession._run_stream` | When on, sends `x-goog-request-params: config.session=<session path>` with `BidiRunSession` |
+| 3 | `GECXStreamingSession._run_stream` | `gecx_stream_error` also logs the endpoint, error type, status and details |
+| 4 | `GECXConnector.__init__` | The start-up line shows the endpoint in use and the setting |
+| 5 | New: `_exception_diagnostic` | Reads status and details from a Google or gRPC error |
+
+Not changed: `wxcc_gateway_server.py`, the router, the base connector class, the audio and speech-detection code, parameter passing, `requirements-ces.txt`.
+
+### Files added or updated in this repo
+
+| File | |
+|---|---|
+| `src/connectors/gecx_connector.py` | The connector with the 5 edits |
+| `patches/global-endpoint-routing.patch` | The same change as a patch, for a file that already has the 20 November update |
+| `verification/tests/test_byova_global_endpoint_routing.py` | 4 tests: default sends no extra metadata, the header when the setting is on, the start-up line, the error line |
+| `UPDATE_GLOBAL_ENDPOINT_ROUTING.md` | Install steps, config, log lines to check, how to go back, undo |
+| `config/gecx_connector.snippet.yaml` | Two commented example lines for the global endpoint |
+| `WHATS_DIFFERENT_FROM_CISCO.md` | New row for this option; the note on value limits now matches the 20 November update |
+
+## Previous update: automatic parameter passing, with limits (20 November 2026)
 
 Parameters now pass between CVP and CES without listing each name in `config.yaml`. Full steps, checks and undo are in **[UPDATE_DYNAMIC_PARAMETERS.md](UPDATE_DYNAMIC_PARAMETERS.md)**.
 
@@ -60,6 +97,7 @@ Not changed: `wxcc_gateway_server.py`, the router, the base connector class, the
 
 | Date | Update | Code files changed | Guide |
 |---|---|---|---|
+| 8 Dec 2026 | Option to use the global CES endpoint `ces.googleapis.com` (routing header for the streaming call), clearer stream error log | `gecx_connector.py` | [UPDATE_GLOBAL_ENDPOINT_ROUTING.md](UPDATE_GLOBAL_ENDPOINT_ROUTING.md) |
 | 19–20 Nov 2026 | Automatic parameter passing (`"auto"`, `"*"`), with count and length limits | `gecx_connector.py` | [UPDATE_DYNAMIC_PARAMETERS.md](UPDATE_DYNAMIC_PARAMETERS.md) |
 | 9–10 Nov 2026 | Fix: continued caller speech, CVP re-entry, `KeyError` on hang-up | `wxcc_gateway_server.py` | [UPDATE_CONTINUED_SPEECH.md](UPDATE_CONTINUED_SPEECH.md) |
 | 4 Nov 2026 | Log the names of `end_session` params; optional value log for testing | `gecx_connector.py` | [UPDATE_TICKET_NUMBER.md](UPDATE_TICKET_NUMBER.md) |

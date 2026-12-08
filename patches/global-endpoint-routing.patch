@@ -1,0 +1,82 @@
+diff --git a/src/connectors/gecx_connector.py b/src/connectors/gecx_connector.py
+index 016f17f..ae14f24 100644
+--- a/src/connectors/gecx_connector.py
++++ b/src/connectors/gecx_connector.py
+@@ -65,6 +65,19 @@ _AUDIO_END = object()
+ _STREAM_STOP = object()
+ 
+ 
++def _exception_diagnostic(exc: Exception, attribute: str) -> str:
++    """Return a stable diagnostic field from Google API or gRPC exceptions."""
++    value = getattr(exc, attribute, None)
++    if callable(value):
++        try:
++            value = value()
++        except Exception:
++            return "unavailable"
++    if value is None:
++        return "unknown"
++    return str(getattr(value, "name", value))
++
++
+ class GECXTerminalReason(str, Enum):
+     """Reasons a GECX streaming session can reach a terminal state."""
+ 
+@@ -1219,8 +1232,17 @@ class GECXStreamingSession:
+ 
+     def _run_stream(self) -> None:
+         try:
++            metadata = ()
++            if self.connector.bidi_session_routing_header_enabled:
++                metadata = (
++                    (
++                        "x-goog-request-params",
++                        f"config.session={self.session_path}",
++                    ),
++                )
+             responses = self.connector.session_client.bidi_run_session(
+-                requests=self._request_generator()
++                requests=self._request_generator(),
++                metadata=metadata,
+             )
+             for server_message in responses:
+                 if self._stop_event.is_set():
+@@ -1237,9 +1259,14 @@ class GECXStreamingSession:
+                 )
+             else:
+                 self.logger.error(
+-                    "gecx_stream_error conversation_id=%s session=%s error=%r",
++                    "gecx_stream_error conversation_id=%s session=%s endpoint=%s "
++                    "error_type=%s status=%s details=%s error=%r",
+                     self.conversation_id,
+                     self.session_path,
++                    self.connector.api_endpoint,
++                    type(exc).__name__,
++                    _exception_diagnostic(exc, "code"),
++                    _exception_diagnostic(exc, "details"),
+                     exc,
+                     exc_info=True,
+                 )
+@@ -2166,6 +2193,9 @@ class GECXConnector(IVendorConnector):
+         self.sessions_lock = threading.Lock()
+ 
+         credentials = self._load_credentials(config)
++        self.bidi_session_routing_header_enabled = bool(
++            config.get("bidi_session_routing_header_enabled", False)
++        )
+         # The streaming SessionService (BidiRunSession) is served from the
+         # REGIONAL endpoint (e.g. us-ces.googleapis.com), unlike the global
+         # control-plane AgentService on ces.googleapis.com. Default to the
+@@ -2202,7 +2232,11 @@ class GECXConnector(IVendorConnector):
+             f"apps/{self.application_id}"
+         )
+         self.logger.info(
+-            f"GECXConnector initialized for deployment: {self.deployment_path}"
++            "GECXConnector initialized endpoint=%s "
++            "bidi_session_routing_header_enabled=%s deployment=%s",
++            self.api_endpoint,
++            self.bidi_session_routing_header_enabled,
++            self.deployment_path,
+         )
+ 
+     def _load_credentials(self, config: Dict[str, Any]) -> Optional[Any]:
