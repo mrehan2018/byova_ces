@@ -22,21 +22,22 @@ The gateway can now connect to CES through the global endpoint `ces.googleapis.c
 | Setting in `config.yaml` | Value for the global endpoint | Effect |
 |---|---|---|
 | `api_endpoint` | `"ces.googleapis.com"` | Sends the call to the global host |
-| `bidi_session_routing_header_enabled` (new) | `true` | Sends the session path as a routing header, which the global host needs to route the streaming call |
+| `bidi_session_routing_header_enabled` (new, optional) | not needed | The session path is sent as a routing header, which the global host needs to route the streaming call. On automatically for the global host; `true` / `false` overrides |
 
-Both are needed together. With neither set, nothing changes.
+With `api_endpoint` not set, nothing changes.
 
 ### Code changed
 
-One code file: **`src/connectors/gecx_connector.py`**, 37 lines added and 3 replaced, in 5 places.
+One code file: **`src/connectors/gecx_connector.py`**, 117 lines added and 3 replaced, in 6 places.
 
 | Edit | Where in the file | What it does |
 |---|---|---|
-| 1 | `GECXConnector.__init__` | Reads `bidi_session_routing_header_enabled` (default `false`) |
-| 2 | `GECXStreamingSession._run_stream` | When on, sends `x-goog-request-params: config.session=<session path>` with `BidiRunSession` |
-| 3 | `GECXStreamingSession._run_stream` | `gecx_stream_error` also logs the endpoint, error type, status and details |
-| 4 | `GECXConnector.__init__` | The start-up line shows the endpoint in use and the setting |
-| 5 | New: `_exception_diagnostic` | Reads status and details from a Google or gRPC error |
+| 1 | `GECXConnector.__init__` | Works out the endpoint in use and whether the routing header is needed |
+| 2 | New: `_routing_header_setting`, `_uses_global_endpoint` | Header on for the global host, off otherwise; `true` / `false` in `config.yaml` overrides; warns if the global host is used with the header off |
+| 3 | New: `bidi_session_metadata` | Builds `x-goog-request-params: config.session=<session path>` with Google's own helper |
+| 4 | `GECXStreamingSession._run_stream` | Sends that header with `BidiRunSession` |
+| 5 | `GECXStreamingSession._run_stream` | `gecx_stream_error` also logs the endpoint, whether the header was sent, the error type, the gRPC status and the server's message |
+| 6 | `GECXConnector.__init__` | The start-up line shows the endpoint in use and the setting |
 
 Not changed: `wxcc_gateway_server.py`, the router, the base connector class, the audio and speech-detection code, parameter passing, `requirements-ces.txt`.
 
@@ -44,11 +45,11 @@ Not changed: `wxcc_gateway_server.py`, the router, the base connector class, the
 
 | File | |
 |---|---|
-| `src/connectors/gecx_connector.py` | The connector with the 5 edits |
+| `src/connectors/gecx_connector.py` | The connector with the 6 edits |
 | `patches/global-endpoint-routing.patch` | The same change as a patch, for a file that already has the 20 November update |
-| `verification/tests/test_byova_global_endpoint_routing.py` | 4 tests: default sends no extra metadata, the header when the setting is on, the start-up line, the error line |
+| `verification/tests/test_byova_global_endpoint_routing.py` | 24 tests: regional default sends no extra metadata, the header for the global host, the `true` / `false` override, header encoding, the start-up line, the error line |
 | `UPDATE_GLOBAL_ENDPOINT_ROUTING.md` | Install steps, config, log lines to check, how to go back, undo |
-| `config/gecx_connector.snippet.yaml` | Two commented example lines for the global endpoint |
+| `config/gecx_connector.snippet.yaml` | Commented example lines for the global endpoint |
 | `WHATS_DIFFERENT_FROM_CISCO.md` | New row for this option; the note on value limits now matches the 20 November update |
 
 ## Previous update: automatic parameter passing, with limits (20 November 2026)

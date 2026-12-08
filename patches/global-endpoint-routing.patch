@@ -1,82 +1,175 @@
 diff --git a/src/connectors/gecx_connector.py b/src/connectors/gecx_connector.py
-index 016f17f..ae14f24 100644
+index 016f17f..4f1d73f 100644
 --- a/src/connectors/gecx_connector.py
 +++ b/src/connectors/gecx_connector.py
-@@ -65,6 +65,19 @@ _AUDIO_END = object()
+@@ -35,6 +35,7 @@ except ImportError:
+ try:
+     from google.api_core import client_options as client_options_lib
+     from google.api_core import exceptions as google_exceptions
++    from google.api_core import gapic_v1
+     from google.auth.transport.requests import Request
+     from google.cloud import ces_v1
+     from google.oauth2 import service_account
+@@ -46,6 +47,7 @@ except ImportError:
+     CES_AVAILABLE = False
+     ces_v1 = None
+     google_exceptions = None
++    gapic_v1 = None
+     service_account = None
+     OAuth2Credentials = None
+     InstalledAppFlow = None
+@@ -65,6 +67,53 @@ _AUDIO_END = object()
  _STREAM_STOP = object()
  
  
-+def _exception_diagnostic(exc: Exception, attribute: str) -> str:
-+    """Return a stable diagnostic field from Google API or gRPC exceptions."""
-+    value = getattr(exc, attribute, None)
++_GLOBAL_CES_ENDPOINT = "ces.googleapis.com"
++_MAX_ERROR_DETAILS_CHARS = 500
++
++
++def _endpoint_host(endpoint: Optional[str]) -> str:
++    """'https://CES.googleapis.com:443/' -> 'ces.googleapis.com'."""
++    host = str(endpoint or "").strip().lower()
++    host = host.split("://", 1)[-1].split("/", 1)[0]
++    return host.rsplit(":", 1)[0] if host.count(":") == 1 else host
++
++
++def _call_or_value(value: Any) -> Any:
++    """grpc.RpcError exposes code()/details() as methods; Google errors as values."""
 +    if callable(value):
 +        try:
-+            value = value()
++            return value()
 +        except Exception:
-+            return "unavailable"
-+    if value is None:
-+        return "unknown"
-+    return str(getattr(value, "name", value))
++            return None
++    return value
++
++
++def _stream_error_status(exc: Exception) -> str:
++    """gRPC status name of a failed CES call, e.g. 'UNIMPLEMENTED'.
++
++    google.api_core errors keep the gRPC status in grpc_status_code; their
++    code attribute is the HTTP equivalent (NOT_IMPLEMENTED, FORBIDDEN, ...),
++    which is not what Google support or the gRPC documentation refers to.
++    """
++    for attribute in ("grpc_status_code", "code"):
++        value = _call_or_value(getattr(exc, attribute, None))
++        if value is not None:
++            return str(getattr(value, "name", value))
++    return "unknown"
++
++
++def _stream_error_details(exc: Exception) -> str:
++    """Server message of a failed CES call, shortened for the log."""
++    for attribute in ("details", "message"):
++        value = _call_or_value(getattr(exc, attribute, None))
++        if value:
++            text = str(value)
++            if len(text) > _MAX_ERROR_DETAILS_CHARS:
++                text = text[:_MAX_ERROR_DETAILS_CHARS] + "..."
++            return text
++    return "none"
 +
 +
  class GECXTerminalReason(str, Enum):
      """Reasons a GECX streaming session can reach a terminal state."""
  
-@@ -1219,8 +1232,17 @@ class GECXStreamingSession:
- 
+@@ -1220,7 +1269,8 @@ class GECXStreamingSession:
      def _run_stream(self) -> None:
          try:
-+            metadata = ()
-+            if self.connector.bidi_session_routing_header_enabled:
-+                metadata = (
-+                    (
-+                        "x-goog-request-params",
-+                        f"config.session={self.session_path}",
-+                    ),
-+                )
              responses = self.connector.session_client.bidi_run_session(
 -                requests=self._request_generator()
 +                requests=self._request_generator(),
-+                metadata=metadata,
++                metadata=self.connector.bidi_session_metadata(self.session_path),
              )
              for server_message in responses:
                  if self._stop_event.is_set():
-@@ -1237,9 +1259,14 @@ class GECXStreamingSession:
+@@ -1237,9 +1287,15 @@ class GECXStreamingSession:
                  )
              else:
                  self.logger.error(
 -                    "gecx_stream_error conversation_id=%s session=%s error=%r",
 +                    "gecx_stream_error conversation_id=%s session=%s endpoint=%s "
-+                    "error_type=%s status=%s details=%s error=%r",
++                    "routing_header=%s error_type=%s status=%s details=%s error=%r",
                      self.conversation_id,
                      self.session_path,
-+                    self.connector.api_endpoint,
++                    self.connector.effective_api_endpoint,
++                    self.connector.bidi_session_routing_header_enabled,
 +                    type(exc).__name__,
-+                    _exception_diagnostic(exc, "code"),
-+                    _exception_diagnostic(exc, "details"),
++                    _stream_error_status(exc),
++                    _stream_error_details(exc),
                      exc,
                      exc_info=True,
                  )
-@@ -2166,6 +2193,9 @@ class GECXConnector(IVendorConnector):
-         self.sessions_lock = threading.Lock()
- 
-         credentials = self._load_credentials(config)
-+        self.bidi_session_routing_header_enabled = bool(
-+            config.get("bidi_session_routing_header_enabled", False)
+@@ -2176,6 +2232,15 @@ class GECXConnector(IVendorConnector):
+                 # Regional CES runtime endpoint (serves BidiRunSession without
+                 # needing the x-goog-request-params location header).
+                 self.api_endpoint = f"ces.{self.location.lower()}.rep.googleapis.com"
++        # With no endpoint set, Google's client uses the global host.
++        self.effective_api_endpoint = self.api_endpoint or _GLOBAL_CES_ENDPOINT
++        # The global host needs the session path as a routing header to route
++        # BidiRunSession; Google's client sends none for a streaming call.
++        # Unset = on for the global host, off for every other endpoint.
++        # true / false in config.yaml always wins.
++        self.bidi_session_routing_header_enabled = self._routing_header_setting(
++            config.get("bidi_session_routing_header_enabled")
 +        )
-         # The streaming SessionService (BidiRunSession) is served from the
-         # REGIONAL endpoint (e.g. us-ces.googleapis.com), unlike the global
-         # control-plane AgentService on ces.googleapis.com. Default to the
-@@ -2202,7 +2232,11 @@ class GECXConnector(IVendorConnector):
+         client_option_kwargs: Dict[str, Any] = {}
+         if self.project_id:
+             client_option_kwargs["quota_project_id"] = self.project_id
+@@ -2202,7 +2267,56 @@ class GECXConnector(IVendorConnector):
              f"apps/{self.application_id}"
          )
          self.logger.info(
 -            f"GECXConnector initialized for deployment: {self.deployment_path}"
 +            "GECXConnector initialized endpoint=%s "
 +            "bidi_session_routing_header_enabled=%s deployment=%s",
-+            self.api_endpoint,
++            self.effective_api_endpoint,
 +            self.bidi_session_routing_header_enabled,
 +            self.deployment_path,
++        )
++
++    def _uses_global_endpoint(self) -> bool:
++        return _endpoint_host(self.effective_api_endpoint) == _GLOBAL_CES_ENDPOINT
++
++    def _routing_header_setting(self, configured: Any) -> bool:
++        """Resolve bidi_session_routing_header_enabled (true / false / unset)."""
++        if isinstance(configured, str):
++            text = configured.strip().lower()
++            if text in ("true", "yes", "on", "1"):
++                configured = True
++            elif text in ("false", "no", "off", "0"):
++                configured = False
++            elif text in ("", "auto"):
++                configured = None
++            else:
++                self.logger.warning(
++                    "GECX: bidi_session_routing_header_enabled=%r is not true or "
++                    "false; using the default for endpoint %s",
++                    configured,
++                    self.effective_api_endpoint,
++                )
++                configured = None
++        if configured is None:
++            return self._uses_global_endpoint()
++        enabled = bool(configured)
++        if not enabled and self._uses_global_endpoint():
++            self.logger.warning(
++                "GECX: endpoint %s is the global CES host and "
++                "bidi_session_routing_header_enabled is false; Google may not "
++                "be able to route the call (see UPDATE_GLOBAL_ENDPOINT_ROUTING.md)",
++                self.effective_api_endpoint,
++            )
++        return enabled
++
++    def bidi_session_metadata(self, session_path: str) -> Tuple[Tuple[str, str], ...]:
++        """gRPC metadata for BidiRunSession: the routing header, or nothing.
++
++        Built with Google's own helper, so the name and the encoding are the
++        ones its client sends for the non-streaming RunSession call.
++        """
++        if not self.bidi_session_routing_header_enabled:
++            return ()
++        return (
++            gapic_v1.routing_header.to_grpc_metadata({"config.session": session_path}),
          )
  
      def _load_credentials(self, config: Dict[str, Any]) -> Optional[Any]:

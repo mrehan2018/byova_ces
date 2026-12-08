@@ -22,7 +22,8 @@
       language_code: "en-US"
 
       # Optional: use the global CES endpoint instead of the regional one
-      # (ces.<location>.rep.googleapis.com, the default). Set BOTH lines.
+      # (ces.<location>.rep.googleapis.com, the default). The first line is
+      # enough; the second is optional and overrides the automatic choice.
       # See UPDATE_GLOBAL_ENDPOINT_ROUTING.md.
       # api_endpoint: "ces.googleapis.com"
       # bidi_session_routing_header_enabled: true
